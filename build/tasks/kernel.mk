@@ -508,6 +508,10 @@ endif
 
 endif # TARGET_KERNEL_PLATFORM_TARGET or FULL_KERNEL_BUILD
 
+KERNEL_CACHE_TOOL := $(BUILD_TOP)/vendor/lineage/build/tools/kernel_cache.py
+_kcache_sq := '
+_kcache_sq_esc := '\''
+
 ifeq ($(FULL_KERNEL_BUILD),true)
 
 $(KERNEL_OUT):
@@ -518,25 +522,69 @@ $(KERNEL_CONFIG): $(KERNEL_OUT) $(ALL_KERNEL_DEFCONFIG_SRCS)
 	$(call make-kernel-config,$(KERNEL_OUT),$(ALL_KERNEL_DEFCONFIG_SRCS))
 
 $(TARGET_PREBUILT_INT_KERNEL): $(KERNEL_CONFIG) $(DEPMOD) $(DTC) $(KERNEL_MODULES_PARTITION_FILE_LIST) $(SYSTEM_KERNEL_MODULES_PARTITION_FILE_LIST) $(BOOT_KERNEL_MODULES_FINDER) $(RECOVERY_KERNEL_MODULES_FINDER)
-	@echo "Building Kernel Image ($(BOARD_KERNEL_IMAGE_NAME))"
-	$(call make-kernel-target,$(BOARD_KERNEL_IMAGE_NAME))
-	$(hide) if [ -d "$(KERNEL_SRC)/arch/$(KERNEL_ARCH)/boot/dts/" ]; then \
-			echo "Building DTBs"; \
-			$(call make-kernel-target,dtbs); \
+	$(hide) _kcache_hit=0; _kcache_key=""; \
+		if [ -n "$$KERNEL_CACHE_DIR" ] && [ "$$KERNEL_CACHE_DISABLE" != "1" ]; then \
+			_kcache_key=$$(python3 $(KERNEL_CACHE_TOOL) key-make \
+				--build-top '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(BUILD_TOP))' \
+				--kernel-src '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_SRC))' \
+				--kernel-config '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_CONFIG))' \
+				--kernel-arch '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_ARCH))' \
+				--image-name '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(BOARD_KERNEL_IMAGE_NAME))' \
+				--clang-path '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_CLANG_PATH))' \
+				--make-flags '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_MAKE_FLAGS))' \
+				--cross-compile '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_CROSS_COMPILE))' \
+				--clang-triple '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_CLANG_TRIPLE))' \
+				--kernel-cc '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_CC))' \
+				--ext-module-root '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_EXT_MODULE_ROOT))' \
+				--ext-modules '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_EXT_MODULES))' \
+				--kconfig-ext-prefix '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_KCONFIG_EXT_PREFIX))' \
+				--afdo-profile '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_CLANG_AUTOFDO_PROFILE))' \
+				--rust-version '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_RUST_VERSION))' \
+				--build-variant '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_BUILD_VARIANT))') || _kcache_key=""; \
+			if [ -n "$$_kcache_key" ]; then \
+				_kcache_mod_flag=""; \
+				if grep -q '=m' $(KERNEL_CONFIG); then _kcache_mod_flag="--require-modules"; fi; \
+				if python3 $(KERNEL_CACHE_TOOL) restore \
+					--mode make --key "$$_kcache_key" \
+					--kernel-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_OUT))' \
+					--modules-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(MODULES_INTERMEDIATES))' \
+					--expect-file '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_PREBUILT_INT_KERNEL))' \
+					$$_kcache_mod_flag; then \
+					_kcache_hit=1; \
+				fi; \
+			fi; \
+		fi; \
+		if [ "$$_kcache_hit" != "1" ]; then \
+			echo "Building Kernel Image ($(BOARD_KERNEL_IMAGE_NAME))"; \
+			$(call make-kernel-target,$(BOARD_KERNEL_IMAGE_NAME)) || exit "$$?"; \
+			if [ -d "$(KERNEL_SRC)/arch/$(KERNEL_ARCH)/boot/dts/" ]; then \
+				echo "Building DTBs"; \
+				$(call make-kernel-target,dtbs) || exit "$$?"; \
+			fi; \
+			if grep -q '=m' $(KERNEL_CONFIG); then \
+				echo "Building Kernel Modules"; \
+				$(call make-kernel-target,modules) || exit "$$?"; \
+				echo "Installing Kernel Modules"; \
+				$(call make-kernel-target,INSTALL_MOD_PATH=$(MODULES_INTERMEDIATES) INSTALL_MOD_STRIP=1 modules_install) || exit "$$?"; \
+				$(if $(TARGET_KERNEL_EXT_MODULES),\
+					echo "Building and Installing External Kernel Modules"; \
+					rpath=$$(python3 -c 'import os,sys;print(os.path.relpath(*(sys.argv[1:])))' $(TARGET_KERNEL_EXT_MODULE_ROOT) $(KERNEL_SRC)); \
+					$(foreach p, $(TARGET_KERNEL_EXT_MODULES),\
+						$$pwd; \
+						$(call $(if $(filter $(word 2,$(subst :, ,$(p))),kbuild),make-kbuild-module-target,make-external-module-target),$(word 1,$(subst :, ,$(p))),$$rpath,) || exit "$$?";  \
+						$(call $(if $(filter $(word 2,$(subst :, ,$(p))),kbuild),make-kbuild-module-target,make-external-module-target),$(word 1,$(subst :, ,$(p))),$$rpath,INSTALL_MOD_PATH=$(MODULES_INTERMEDIATES) INSTALL_MOD_STRIP=1 KERNEL_UAPI_HEADERS_DIR=$(KERNEL_OUT) modules_install)) || exit "$$?"; \
+				) \
+			fi; \
+			if [ -n "$$_kcache_key" ]; then \
+				python3 $(KERNEL_CACHE_TOOL) store \
+					--mode make --key "$$_kcache_key" \
+					--kernel-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_OUT))' \
+					--kernel-arch '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_ARCH))' \
+					--modules-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(MODULES_INTERMEDIATES))' \
+					--device '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_DEVICE))' || true; \
+			fi; \
 		fi
 	$(hide) if grep -q '=m' $(KERNEL_CONFIG); then \
-			echo "Building Kernel Modules"; \
-			$(call make-kernel-target,modules) || exit "$$?"; \
-			echo "Installing Kernel Modules"; \
-			$(call make-kernel-target,INSTALL_MOD_PATH=$(MODULES_INTERMEDIATES) INSTALL_MOD_STRIP=1 modules_install); \
-			$(if $(TARGET_KERNEL_EXT_MODULES),\
-				echo "Building and Installing External Kernel Modules"; \
-				rpath=$$(python3 -c 'import os,sys;print(os.path.relpath(*(sys.argv[1:])))' $(TARGET_KERNEL_EXT_MODULE_ROOT) $(KERNEL_SRC)); \
-				$(foreach p, $(TARGET_KERNEL_EXT_MODULES),\
-					$$pwd; \
-					$(call $(if $(filter $(word 2,$(subst :, ,$(p))),kbuild),make-kbuild-module-target,make-external-module-target),$(word 1,$(subst :, ,$(p))),$$rpath,) || exit "$$?";  \
-					$(call $(if $(filter $(word 2,$(subst :, ,$(p))),kbuild),make-kbuild-module-target,make-external-module-target),$(word 1,$(subst :, ,$(p))),$$rpath,INSTALL_MOD_PATH=$(MODULES_INTERMEDIATES) INSTALL_MOD_STRIP=1 KERNEL_UAPI_HEADERS_DIR=$(KERNEL_OUT) modules_install)) || exit "$$?"; \
-			) \
 			kernel_release=$$(cat $(KERNEL_RELEASE)) \
 			kernel_modules_dir=$(MODULES_INTERMEDIATES)/lib/modules/$$kernel_release \
 			all_modules=$$(find $$kernel_modules_dir -type f -name '*.ko') \
@@ -760,18 +808,46 @@ $(TARGET_PREBUILT_INT_KERNEL): $(DEPMOD) $(KERNEL_MODULES_PARTITION_FILE_LIST) $
 	$(hide) cd $(BUILD_TOP) && \
 		python3 vendor/lineage/build/tools/kernel_kleaf_manifest.py $(TARGET_KERNEL_VERSION) \
 		> $(abspath $(KERNEL_OUT))/manifest.xml
-	$(hide) cd $(KERNEL_PATH) && \
-		./tools/bazel \
-			--output_user_root=$(abspath $(KERNEL_BAZEL_OUT)) \
-			--output_root=$(abspath $(KERNEL_BAZEL_OUT)) \
-			run \
-			--experimental_convenience_symlinks=ignore \
-			--cpu=$(KERNEL_ARCH) \
-			--repo_manifest $(KERNEL_REPO_MANIFEST) \
-			--config=stamp \
-			$(KERNEL_BAZEL_FLAGS) \
-			//$(KERNEL_SRC):$(TARGET_KERNEL_PLATFORM_TARGET)_dist \
-			-- --destdir=$(abspath $(KERNEL_OUT))
+	$(hide) _kcache_hit=0; _kcache_key=""; \
+		if [ -n "$$KERNEL_CACHE_DIR" ] && [ "$$KERNEL_CACHE_DISABLE" != "1" ]; then \
+			_kcache_key=$$(cd $(BUILD_TOP) && python3 $(KERNEL_CACHE_TOOL) key-kleaf \
+				--build-top '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(BUILD_TOP))' \
+				--kernel-path '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_PATH))' \
+				--kernel-version '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_VERSION))' \
+				--kernel-src '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_SRC))' \
+				--platform-target '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_KERNEL_PLATFORM_TARGET))' \
+				--kernel-arch '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_ARCH))' \
+				--image-name '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(BOARD_KERNEL_IMAGE_NAME))' \
+				--bazel-flags '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(KERNEL_BAZEL_FLAGS))' \
+				--manifest-xml '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(abspath $(KERNEL_OUT))/manifest.xml)' \
+				--build-variant '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_BUILD_VARIANT))') || _kcache_key=""; \
+			if [ -n "$$_kcache_key" ] && (cd $(BUILD_TOP) && python3 $(KERNEL_CACHE_TOOL) restore \
+				--mode kleaf --key "$$_kcache_key" \
+				--kernel-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(abspath $(KERNEL_OUT)))' \
+				--expect-file '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(abspath $(TARGET_PREBUILT_INT_KERNEL)))'); then \
+				_kcache_hit=1; \
+			fi; \
+		fi; \
+		if [ "$$_kcache_hit" != "1" ]; then \
+			(cd $(KERNEL_PATH) && \
+				./tools/bazel \
+					--output_user_root=$(abspath $(KERNEL_BAZEL_OUT)) \
+					--output_root=$(abspath $(KERNEL_BAZEL_OUT)) \
+					run \
+					--experimental_convenience_symlinks=ignore \
+					--cpu=$(KERNEL_ARCH) \
+					--repo_manifest $(KERNEL_REPO_MANIFEST) \
+					--config=stamp \
+					$(KERNEL_BAZEL_FLAGS) \
+					//$(KERNEL_SRC):$(TARGET_KERNEL_PLATFORM_TARGET)_dist \
+					-- --destdir=$(abspath $(KERNEL_OUT))) || exit "$$?"; \
+			if [ -n "$$_kcache_key" ]; then \
+				(cd $(BUILD_TOP) && python3 $(KERNEL_CACHE_TOOL) store \
+					--mode kleaf --key "$$_kcache_key" \
+					--kernel-out '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(abspath $(KERNEL_OUT)))' \
+					--device '$(subst $(_kcache_sq),$(_kcache_sq_esc),$(TARGET_DEVICE))') || true; \
+			fi; \
+		fi
 	$(if $(BOOT_KERNEL_MODULES),\
 		$(call build-image-kernel-modules-lineage,$(addprefix $(KERNEL_OUT)/,$(BOOT_KERNEL_MODULES)),$(KERNEL_VENDOR_RAMDISK_MODULES_OUT),,$(KERNEL_VENDOR_RAMDISK_DEPMOD_STAGING_DIR),$(KERNEL_VENDOR_RAMDISK_KERNEL_MODULES_LOAD),,,)\
 	)
